@@ -27,7 +27,60 @@ async function loadFresh(force) {
   const { data, mtime } = await nodeRequest('magazine.data');
   cache.data = { data, mtime };
   cache.at = Date.now();
+  /* 面板冷启动缓存：主视图打开时插件后台可能尚未被拉起（BroadcastChannel 无人应答，
+   * 面板只能干等超时）。把裁剪版数据写进 /kv，面板就能先渲染缓存、再等后台实时数据。
+   * /kv 是整对象覆盖写，必须读-合-写，不能只写 magazineCache 一个键；写入失败不影响本次返回。 */
+  (async () => {
+    try {
+      const payload = kvCachePayload(data, mtime);
+      if (!payload) return;
+      let kv = {};
+      try { const raw = await (await fetch('/kv')).json(); if (raw && typeof raw === 'object' && !Array.isArray(raw)) kv = raw; } catch (_) {}
+      await fetch('/kv', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...kv, magazineCache: payload }) });
+    } catch (_) {}
+  })();
   return cache.data;
+}
+
+/* 裁剪版面板缓存：magazine-data.json 全量约 147KB，超出 /kv 64KB 上限。
+ * 保留四个页签的阅读必需字段：先压长文与来源 URL，最后才删整节（降载顺序见 kvCachePayload）。 */
+function cacheForKv(data) {
+  const cap = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const t = data.today || {}, w = data.week_view || {};
+  return {
+    build: data.build, material_date: data.material_date, week: data.week,
+    verdict: cap(t.verdict, 700),
+    picks: (t.picks || []).map(p => ({ title: p.title, why: cap(p.why, 300), kind: p.kind, status: p.status, sources: p.sources })), /* 不带 why_md：面板回退渲染 why 文本 */
+    groups: (t.groups || []).map(g => ({ title: g.title, thread: cap(g.thread, 160),
+      items: (g.items || []).map(it => ({ title: it.title, href: it.href, original: it.original, why: cap(it.why, 140), kind: it.kind, meta: it.meta, note: cap(it.note, 160) })) })),
+    market_rows: t.market_rows || [],
+    new_notes: (t.new_notes || []).slice(0, 12).map(a => ({ title: a.title, brief: cap(a.brief, 140), signal_tier: a.signal_tier, final_score: a.final_score, url: a.url, obsidian_url: a.obsidian_url })),
+    cross_checks: (t.cross_checks || []).map(c => ({ claim: c.claim, status: c.status, verdict: c.verdict, primary_source: cap(c.primary_source, 220), sources: c.sources })),
+    week_view: {
+      what_grew: cap(w.what_grew, 900),
+      topics: (w.topics || []).map(x => ({ slug: x.slug, title: x.title, thread: cap(x.thread, 220),
+        developments: (x.developments || []).map(d => ({ date: d.date, event: cap(d.event, 240), sources: (d.sources || []).slice(0, 2) })),
+        counterpoints: (x.counterpoints || []).slice(0, 12), to_verify: (x.to_verify || []).slice(0, 12), deep_read_ids: x.deep_read_ids })),
+      deep_reads: (w.deep_reads || []).map(a => ({ article_id: a.article_id, title: a.title, brief: cap(a.brief, 140), url: a.url, obsidian_url: a.obsidian_url })),
+      week_wires: (w.week_wires || []).map(x => ({ date: x.date, issue_no: x.issue_no, oneline_take: cap(x.oneline_take, 140) })),
+    },
+    coverage: data.coverage,
+  };
+}
+function kvCachePayload(data, mtime) {
+  const view = cacheForKv(data);
+  const sizeOf = () => new TextEncoder().encode(JSON.stringify({ saved_at: new Date().toISOString(), mtime, data: view })).length;
+  const pack = () => { const n = sizeOf(); return n <= 62000 ? { saved_at: new Date().toISOString(), mtime, data: view } : null; };
+  for (let level = 0; ; level++) {
+    if (sizeOf() <= 58000) return pack();
+    if (level > 4) return null;
+    if (level === 0) view.coverage = { ...(view.coverage || {}), notes: ((view.coverage || {}).notes || []).slice(0, 4) };
+    else if (level === 1) view.week_view.deep_reads = view.week_view.deep_reads.map(a => ({ ...a, brief: '' }));
+    else if (level === 2) view.new_notes = view.new_notes.map(a => ({ ...a, brief: '' }));
+    else if (level === 3) { view.groups = view.groups.map(g => ({ ...g, items: (g.items || []).map(it => ({ ...it, note: '', why: String(it.why || '').slice(0, 100) })) })); view.week_view.topics = view.week_view.topics.map(x => ({ ...x, developments: (x.developments || []).map(d => ({ ...d, sources: [] })) })); }
+    else { view.week_view.deep_reads = []; view.cross_checks = []; }
+  }
 }
 
 function compact(d) {
@@ -46,7 +99,20 @@ function compact(d) {
 }
 
 channel.onmessage = async ({ data: m }) => {
-  if (m?.type === 'settings-changed') { cache.data = null; return; }
+  if (m?.type === 'settings-changed') {
+    cache.data = null;
+    /* 目录被改：旧缓存不再代表当前目录，同步清掉，避免面板冷启动显示错目录的旧内容 */
+    (async () => {
+      try {
+        const raw = await (await fetch('/kv')).json();
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.magazineCache) {
+          const { magazineCache, ...rest } = raw;
+          await fetch('/kv', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rest) });
+        }
+      } catch (_) {}
+    })();
+    return;
+  }
   if (m?.type !== 'mag-request' || typeof m.id !== 'string' || !['data', 'files', 'refresh'].includes(m.action)) return;
   if (replies.has(m.id)) { const c = replies.get(m.id); if (c) channel.postMessage(c); return; }
   replies.set(m.id, null);

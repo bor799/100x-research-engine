@@ -1,14 +1,17 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.139",
   "id": "knowledge-magazine",
   "name": "知识杂志",
+  "version": "1.4.2",
+  "releaseNotes": "修复主视图冷启动白等：面板靠 BroadcastChannel 向插件后台要数据，而后台是按需启动——直接打开面板时后台多半还没被拉起，消息无人应答，页面永远停在「正在读取桌面杂志数据…」。现在后台每次读到新数据都把裁剪版写进 /kv（读-合-写，不覆盖其它键），面板打开先用缓存立即出内容并标注缓存时点，再分三轮退避向后台要实时数据替换；缓存随批次自动更新，改目录时自动清空。",
+  "minCindyVersion": "0.1.139",
+  "kind": "chip",
   "description": "阅读「知识杂志」：今日变化、本周脉络、主题与往期，证据可回溯；与桌面同批。",
   "whenToUse": "阅读知识杂志（今日/本周/主题/往期）、核对判断与出处、查看杂志覆盖缺口与最近出刊状态时使用。",
-  "version": "1.4.1",
-  "releaseNotes": "读取边界统一：插件与桌面路由同读 杂志/batch-pointer.js 单指针选批（批次目录不可变、指针原子切换），出刊失败两端同见上一完整批次；旧固定路径保留只读兼容。另含 1.4.0 的内容层统一：萃取简报等富文本字段安全解析为标题/列表/强调/链接（两出口共用同一块结构），不再裸露 Markdown 星号；出刊状态可见：新材料待出刊 / 上次尝试失败保留旧批 / 批次标记不一致三态直达主视图，90 秒自动重读同一批次状态源；周内证据可回溯到前几日短讯原始链接并标注期日。",
-  "kind": "chip",
   "entry": "main.js",
+  "launch": "on-demand",
+  "settingsHtml": "settings.html",
+  "settingsHeight": 300,
   "tools": [
     {
       "name": "get_magazine",
@@ -29,19 +32,16 @@
       }
     }
   ],
-  "command": "knowledge-magazine",
-  "launch": "on-demand",
-  "mainView": {
-    "title": "知识杂志",
-    "icon": "calendar-days",
-    "html": "main-view.html"
-  },
   "node": {
     "entry": "node/worker.cjs",
     "protocol": "json-rpc-stdio",
     "lifecycle": "on-demand",
     "idleTimeoutSeconds": 120
   },
-  "settingsHtml": "settings.html",
-  "settingsHeight": 300
+  "command": "knowledge-magazine",
+  "mainView": {
+    "title": "知识杂志",
+    "icon": "calendar-days",
+    "html": "main-view.html"
+  }
 }
