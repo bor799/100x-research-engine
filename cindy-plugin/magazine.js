@@ -8,16 +8,44 @@ const VSTAT = { verified_multi: '≥2 条不同原始证据', single_source: '�
 
 function setStatus(msg) { $('#status').textContent = msg; }
 
-function request(action) {
+function request(action, timeoutMs = 25000) {
   return new Promise((resolve, reject) => {
     const shim = window.__MAG_SHIM__; // 本地 UI 冒烟钩子：页面注入后直返数据，不经 BroadcastChannel
     if (shim) { setTimeout(() => { try { resolve(shim(action)); } catch (e) { reject(e); } }, 10); return; }
     if (!state.channel) { reject(new Error('当前环境无法连接数据后台')); return; }
     const id = crypto.randomUUID();
-    const timer = setTimeout(() => { state.pending.delete(id); reject(new Error('请求超时')); }, 25000);
+    const timer = setTimeout(() => { state.pending.delete(id); reject(new Error('请求超时')); }, timeoutMs);
     state.pending.set(id, { resolve, reject, timer });
     state.channel.postMessage({ type: 'mag-request', id, action });
   });
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* 后台是按需启动的：面板冷打开时它可能还没被拉起，首条消息会石沉大海。
+ * 分三轮带退避重试，给后台留出启动窗口；全部失败再走错误/缓存路径。 */
+async function requestData(action, timeouts) {
+  let lastErr = null;
+  const delays = [0, 4000, 12000];
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i]) await sleep(delays[i]);
+    try { return await request(action, timeouts[i]); } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('后台未响应');
+}
+async function readKvCache() {
+  try {
+    const kv = await (await fetch('/kv')).json();
+    return kv && kv.magazineCache && kv.magazineCache.data ? kv.magazineCache : null;
+  } catch (_) { return null; }
+}
+function applyData(result, fromCache) {
+  state.data = result.data;
+  state.status = result.status || null;
+  state.dataMtime = (result.mtime || '').slice(0, 16).replace('T', ' ');
+  state.fromCache = !!fromCache;
+  const b = state.data.build || {};
+  $('#build-info').textContent = `材料日 ${state.data.material_date} · 批次 ${b.build_id || '—'} · ${b.model || ''}`;
+  $('#data-time').textContent = `数据时点 ${state.dataMtime}` + (fromCache ? `（缓存 ${String(result.saved_at || '').slice(0, 16).replace('T', ' ')}）` : '');
 }
 
 function srcLinks(sources = []) {
@@ -199,7 +227,7 @@ function paint() {
   try {
     $('#workspace').innerHTML = map[state.tab]();
     document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === state.tab)));
-    const base = `视角：${{today: '今日', week: '本周', topics: '主题', archive: '往期'}[state.tab]} · 批次 ${state.data?.build?.build_id || '—'} · 数据时点 ${state.dataMtime || '—'}`;
+    const base = `视角：${{today: '今日', week: '本周', topics: '主题', archive: '往期'}[state.tab]} · 批次 ${state.data?.build?.build_id || '—'} · 数据时点 ${state.dataMtime || '—'}${state.fromCache ? ' · 缓存视图（后台实时数据到达后自动替换）' : ''}`;
     $('#publine').innerHTML = pubStatusLine(state.status);
     setStatus(base);
   } catch (e) {
@@ -210,20 +238,21 @@ function paint() {
 async function load(action) {
   try {
     if (action !== 'files') {
-      const r = await request(action === 'refresh' ? 'refresh' : 'data');
+      /* 冷启动优先：先用 /kv 里的裁剪缓存立即出内容（后台没起时也不白屏），
+       * 再向后台要实时数据替换。refresh 按钮直奔实时，不走缓存。 */
+      if (!state.data && action === 'data') {
+        const c = await readKvCache();
+        if (c && c.data) { applyData({ data: c.data, mtime: c.mtime, saved_at: c.saved_at }, true); paint(); setStatus('后台连接中，先显示缓存…'); }
+      }
+      const r = await requestData(action === 'refresh' ? 'refresh' : 'data', [8000, 16000, 25000]);
       if (!r.ok) throw new Error(r.error);
-      state.data = r.result.data;
-      state.status = r.result.status || null;
-      state.dataMtime = (r.result.mtime || '').slice(0, 16).replace('T', ' ');
-      const b = state.data.build || {};
-      $('#build-info').textContent = `材料日 ${state.data.material_date} · 批次 ${b.build_id || '—'} · ${b.model || ''}`;
-      $('#data-time').textContent = `数据时点 ${state.dataMtime}`;
+      applyData(r.result, false);
     }
-    const f = await request('files');
-    if (f.ok) state.files = f.result;
+    try { const f = await request('files', 15000); if (f.ok) state.files = f.result; } catch (_) {}
     paint();
   } catch (e) {
-    $('#workspace').innerHTML = `<div class="empty">${esc(e.message)}<br><br>请确认桌面 <code>~/Desktop/知识杂志/杂志/data/magazine-data.json</code> 存在（先出刊一期），或点击「重读最新一期」重试。</div>`;
+    if (state.data) { setStatus('后台未连接，当前显示缓存（时点 ' + (state.dataMtime || '—') + '）· ' + e.message); return; }
+    $('#workspace').innerHTML = `<div class="empty">${esc(e.message)}<br><br>插件后台未启动或桌面存档缺失；点「重读最新一期」重试，或先在对话里调用一次本插件唤醒后台。</div>`;
     setStatus('读取失败');
   }
 }
