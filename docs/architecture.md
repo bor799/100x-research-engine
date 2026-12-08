@@ -140,7 +140,7 @@ Prompt roles:
 - `extraction`: information extraction format.
 - `telegram_brief`: downstream delivery formatting.
 
-The active bundle is `v2_stable_cn` (production-oriented, Chinese-first). `primary_market_v1` is the V3 primary-market investor prompt set. `v2_legacy` preserves the unmodified V2 baseline for comparison. `rimbo_source_scored_v3` adds source-tier/D1-D5 scoring plus content compression. Pipeline code must load prompts through `PromptRegistry` so multiple bundles can run against the same fetched content during offline evaluation.
+The active bundle is whatever `prompts/registry.json` sets in `active_bundle` (single source of truth; do not restate it here). `primary_market_v1` is the V3 primary-market investor prompt set. `v2_legacy` preserves the unmodified V2 baseline for comparison. `rimbo_source_scored_v3` adds source-tier/D1-D5 scoring plus content compression. Pipeline code must load prompts through `PromptRegistry` so multiple bundles can run against the same fetched content during offline evaluation.
 
 The scoring prompt must output JSON containing:
 
