@@ -17,3 +17,8 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+
+ai-reading/
+.codepilot-uploads/
+.test-staging-*
+pytest-of-*/
